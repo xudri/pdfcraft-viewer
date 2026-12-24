@@ -52,7 +52,7 @@ If PdfCraft cannot respond to an automatic save, the plugin shows a notice. Use 
 - **Download latest** fetches the newest web build from the upstream PdfCraft GitHub release. It does not remove older builds or change an already installed active version.
 - **Check for PdfCraft updates:** on by default. Once a day, shortly after startup, asks GitHub whether a newer web build exists and shows a notice with a download link. Nothing is downloaded until you click it.
 - **Renderer** can use WebGL2 if automatic rendering is slow on your computer. Open PDF tabs reload to use it.
-- **Preload PdfCraft at startup** loads its files into memory after Obsidian starts. This can make the first PDF open faster and uses roughly 40 MB of memory.
+- **Preload PdfCraft at startup** loads its files into memory about 20 seconds after Obsidian starts. This can make the first PDF open faster and uses additional memory.
 - **Let Obsidian hotkeys work inside PdfCraft** forwards many Obsidian shortcuts while the viewer has focus. See the keyboard note above.
 - **When saving** chooses whether to overwrite the open PDF or save an edited copy. When overwriting, the plugin keeps the last 10 backups in `pdfcraft-viewer/backups/` by default.
 

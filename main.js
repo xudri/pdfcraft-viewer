@@ -428,6 +428,7 @@ function unzipSync(data, opts) {
 // main.ts
 var VIEW_TYPE = "pdfcraft-view";
 var REPO_API = "https://api.github.com/repos/storytold/pdfcraft/releases/latest";
+var PRELOAD_DELAY = 2e4;
 var DEFAULTS = {
   takeOver: true,
   saveMode: "overwrite",
@@ -596,6 +597,9 @@ var _PdfCraftPlugin = class _PdfCraftPlugin extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
+    this.settingsLoaded = false;
+    this.settingsUnreadable = false;
+    this.settingsReady = null;
     this.buildCache = /* @__PURE__ */ new Map();
     this.tookOver = false;
     this.nativeActions = /* @__PURE__ */ new Map();
@@ -645,7 +649,8 @@ var _PdfCraftPlugin = class _PdfCraftPlugin extends import_obsidian.Plugin {
   }
   /* ---------------------------- lifecycle ---------------------------- */
   async onload() {
-    await this.loadSettings();
+    // Obsidian starts plugins one after another, so waiting for the disk here would delay every plugin after this one.
+    this.settingsReady = this.loadSettings();
     this.exposeForwardKey(window);
     this.registerEvent(this.app.workspace.on("window-open", (_workspaceWindow, win) => this.exposeForwardKey(win)));
     this.registerEvent(this.app.workspace.on("window-close", (_workspaceWindow, win) => this.keyWindows.delete(win)));
@@ -694,6 +699,7 @@ var _PdfCraftPlugin = class _PdfCraftPlugin extends import_obsidian.Plugin {
     this.registerEvent(this.app.workspace.on("file-open", (file) => this.onFileOpen(file)));
     this.registerDomEvent(this.app.workspace.containerEl, "click", (event) => this.onPdfLinkClick(event), true);
     this.app.workspace.onLayoutReady(async () => {
+      if (!this.settingsLoaded) await this.settingsReady;
       if (this.disposed) return;
       if (this.settings.takeOver && this.enabledHere) this.applyTakeover(true);
       this.refreshNativeActions();
@@ -709,11 +715,15 @@ var _PdfCraftPlugin = class _PdfCraftPlugin extends import_obsidian.Plugin {
           if (v && !this.disposed) this.getBuild(v).catch(() => {
           });
         };
-        if (window.requestIdleCallback) {
-          this.preloadIdle = window.requestIdleCallback(() => void preload().catch(() => {}), { timeout: 2500 });
-        } else {
-          this.preloadTimer = window.setTimeout(() => void preload().catch(() => {}), 1000);
-        }
+        // The engine is over 100 MB. Let Obsidian and the other plugins settle first. Opening a PDF earlier loads it right away.
+        this.preloadTimer = window.setTimeout(() => {
+          this.preloadTimer = null;
+          if (window.requestIdleCallback) {
+            this.preloadIdle = window.requestIdleCallback(() => void preload().catch(() => {}), { timeout: 1e4 });
+          } else {
+            void preload().catch(() => {});
+          }
+        }, PRELOAD_DELAY);
       }
       if (!versions.length) {
         new import_obsidian.Notice(
@@ -745,15 +755,28 @@ var _PdfCraftPlugin = class _PdfCraftPlugin extends import_obsidian.Plugin {
     this.releaseBuilds();
   }
   async loadSettings() {
-    const saved = await this.loadData();
-    this.settings = Object.assign({}, DEFAULTS, saved);
+    let saved = null;
+    try {
+      saved = await this.readRetrying(() => this.loadData());
+    } catch (error) {
+      // Run on defaults, but never write them over settings that could not be read.
+      this.settingsUnreadable = true;
+      console.error("PdfCraft Viewer: could not read settings", error);
+      new import_obsidian.Notice("PdfCraft Viewer: couldn't read its settings, so it is using the defaults for now. Reload Obsidian to try again.", 1e4);
+    }
+    Object.assign(this.settings, DEFAULTS, saved);
     if (!saved || saved.hotkeyMode === void 0) {
       this.settings.hotkeyMode = saved && saved.forwardHotkeys === false ? "pdfcraft" : "common";
     }
+    this.settingsLoaded = true;
   }
   async saveSettings() {
     this.versionCache = null;
-    await this.saveData(this.settings);
+    await this.writeSettings();
+  }
+  async writeSettings() {
+    if (!this.settingsLoaded) await this.settingsReady;
+    if (!this.settingsUnreadable) await this.saveData(this.settings);
   }
   refreshAutoSaveSettings() {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
@@ -1187,7 +1210,7 @@ var _PdfCraftPlugin = class _PdfCraftPlugin extends import_obsidian.Plugin {
   async checkForUpdate() {
     if (!this.settings.checkUpdates || Date.now() - (this.settings.lastUpdateCheck || 0) < 864e5) return;
     this.settings.lastUpdateCheck = Date.now();
-    await this.saveData(this.settings);
+    await this.writeSettings();
     const installed = await this.listVersions();
     if (!installed.length) return;
     let latest;
@@ -1423,6 +1446,7 @@ var PdfCraftView = class extends import_obsidian.FileView {
     }
   }
   async onLoadFile(file) {
+    if (!this.plugin.settingsLoaded) await this.plugin.settingsReady;
     const key = this.fileLoadKey(file);
     if (this.plugin.enabledHere && !this.plugin.pendingNativeLinkFor(file)) {
       if (this.loadRequest?.key === key) return this.loadRequest.promise;
@@ -2034,7 +2058,7 @@ var PdfCraftSettingTab = class extends import_obsidian.PluginSettingTab {
         await this.plugin.reloadOutdatedViews();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("Preload PdfCraft at startup").setDesc("Loads and compiles the PdfCraft engine a few seconds after startup. Later PDF tabs reuse the compiled engine. Uses additional memory.").addToggle(
+    new import_obsidian.Setting(containerEl).setName("Preload PdfCraft at startup").setDesc("Loads and compiles the PdfCraft engine about 20 seconds after startup, so it doesn't slow Obsidian down. Later PDF tabs reuse the compiled engine. Uses additional memory.").addToggle(
       (t) => t.setValue(s.preload).onChange(async (v) => {
         s.preload = v;
         await this.plugin.saveSettings();
